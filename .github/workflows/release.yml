@@ -1,0 +1,251 @@
+name: Release
+
+# ONE-TIME PREREQUISITES:
+#   1. Configure an npm trusted publisher for `github-graphql-api` on npmjs.com
+#      (provider: GitHub Actions, repo: tamino-martinius/node-github-graphql-api,
+#      workflow: release.yml). Publishing is tokenless via OIDC `--provenance`;
+#      without this, the publish step fails.
+#   2. Settings -> Actions -> General -> Workflow permissions: enable
+#      "Allow GitHub Actions to create and approve pull requests" so the publish job
+#      can open the version-bump PR to master.
+# This workflow NEVER pushes to master directly. It publishes to npm, tags the release,
+# pushes a `release/v<version>` branch, and opens a PR to master that you merge manually
+# (use a merge commit so the v<version> tag stays in master history).
+# Before dispatching: put the real changelog under "## vNext" in HISTORY.md (replace "TBD").
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Semver version (no leading "v"), e.g. 2.0.0 or 2.0.0-beta.1'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+  id-token: write
+  pull-requests: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      dist_tag: ${{ steps.dist.outputs.tag }}
+      is_prerelease: ${{ steps.dist.outputs.is_prerelease }}
+      have_notes: ${{ steps.notes.outputs.have_notes }}
+    steps:
+      - name: Guard ref
+        if: github.ref_name != 'master'
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          echo "::error::release may only be dispatched from master (got $REF_NAME)"
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Validate version input
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::version '$VERSION' is not valid semver (no leading v)"
+            exit 1
+          fi
+      - name: Refuse if tag already exists
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if git ls-remote --tags origin "refs/tags/v$VERSION" | grep -q .; then
+            echo "::error::tag v$VERSION already exists on origin"
+            exit 1
+          fi
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - run: bun install --frozen-lockfile
+      - name: Lint, typecheck, test (source + helpers)
+        run: |
+          bun run lint
+          bun run typecheck
+          bun test
+          bun run test:scripts
+      - name: Derive npm dist-tag
+        id: dist
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          TAG=$(node .github/scripts/release-derive-dist-tag.mjs "$VERSION")
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if [ "$TAG" = "latest" ]; then
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Bump package version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node .github/scripts/release-bump-version.mjs "$VERSION"
+      - name: Compose release notes
+        id: notes
+        run: |
+          set +e
+          node .github/scripts/release-compose-notes.mjs release-notes.md
+          code=$?
+          set -e
+          if [ "$code" = "0" ]; then
+            echo "have_notes=true" >> "$GITHUB_OUTPUT"
+          elif [ "$code" = "1" ]; then
+            echo "have_notes=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::release-compose-notes failed with $code"
+            exit "$code"
+          fi
+      - name: Roll HISTORY.md (stable releases only)
+        if: steps.dist.outputs.is_prerelease == 'false'
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node .github/scripts/release-roll-history.mjs "$VERSION"
+      - name: Build
+        run: bun run build
+      - name: Pack tarball
+        run: npm pack --ignore-scripts
+      - name: Upload tarball
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-tarball
+          path: '*.tgz'
+          if-no-files-found: error
+      - name: Upload mutated files
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: |
+            package.json
+            HISTORY.md
+            release-notes.md
+          if-no-files-found: ignore
+
+  verify:
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node:
+          - 18.x # engines floor (fetch is available globally from Node 18)
+          - 20.x
+          - 22.x # Maintenance LTS
+          - 24.x # Active LTS
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Download tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+      - name: Verify packaged artifact (CJS + ESM + types)
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: node .github/scripts/verify-packaged.mjs "github-graphql-api-$VERSION.tgz"
+
+  publish:
+    needs: [build, verify]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          registry-url: https://registry.npmjs.org
+      - name: Restore released files
+        uses: actions/download-artifact@v4
+        with:
+          name: release-files
+      - name: Restore tarball
+        uses: actions/download-artifact@v4
+        with:
+          name: release-tarball
+      - name: Upgrade npm (OIDC trusted publishing)
+        run: npm install -g npm@latest
+      # Commit + tag are created LOCALLY here and pushed only AFTER npm publish
+      # succeeds, to a dedicated `release/v<version>` branch — never to master. A
+      # publish failure therefore leaves master AND origin untouched, and the release
+      # is cleanly retryable. The version bump reaches master only when you merge the
+      # PR opened at the end of this job.
+      - name: Commit and tag (local)
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add package.json HISTORY.md
+          git commit -m "chore(release): v$VERSION"
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+      - name: Publish to npm with provenance
+        env:
+          VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+        run: npm publish "./github-graphql-api-$VERSION.tgz" --provenance --access public --tag "$DIST_TAG"
+      # master is protected, so push the release commit to a dedicated branch and
+      # the tag (tags are not branch-protected). The branch feeds the PR below.
+      - name: Push release branch and tag
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git push origin "HEAD:refs/heads/release/v$VERSION"
+          git push origin "refs/tags/v$VERSION"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          IS_PRERELEASE: ${{ needs.build.outputs.is_prerelease }}
+          HAVE_NOTES: ${{ needs.build.outputs.have_notes }}
+        run: |
+          FLAG="--latest"
+          if [ "$IS_PRERELEASE" = "true" ]; then FLAG="--prerelease"; fi
+          if [ "$HAVE_NOTES" = "true" ]; then
+            gh release create "v$VERSION" "./github-graphql-api-$VERSION.tgz" \
+              --title "v$VERSION" --notes-file release-notes.md $FLAG
+          else
+            gh release create "v$VERSION" "./github-graphql-api-$VERSION.tgz" \
+              --title "v$VERSION" --generate-notes $FLAG
+          fi
+      # Open a PR so the version bump lands on master through review, not a direct
+      # push. Merge it manually (merge commit) to keep the v<version> tag in history.
+      - name: Open version-bump PR to master
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ needs.build.outputs.dist_tag }}
+        run: |
+          {
+            echo "Automated release of \`v$VERSION\` (npm dist-tag: \`$DIST_TAG\`)."
+            echo
+            echo "\`v$VERSION\` is already published to npm with a GitHub release and git tag."
+            echo "This PR only brings the version bump (package.json, HISTORY.md) into \`master\`."
+            echo
+            echo "Merge with a **merge commit** (not squash/rebase) so the \`v$VERSION\` tag stays in master history."
+            echo
+            echo "- npm: https://www.npmjs.com/package/github-graphql-api/v/$VERSION"
+            echo "- Release: https://github.com/tamino-martinius/node-github-graphql-api/releases/tag/v$VERSION"
+          } > "$RUNNER_TEMP/pr-body.md"
+          gh pr create \
+            --base master \
+            --head "release/v$VERSION" \
+            --title "chore(release): v$VERSION" \
+            --body-file "$RUNNER_TEMP/pr-body.md"

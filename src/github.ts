@@ -1,83 +1,52 @@
-import {
-  Dict,
-  Options,
-} from './types';
-import { request } from 'https';
-import {
-  parse as parseUrl,
-  UrlWithStringQuery,
-} from 'url';
+import type { Dict, Options } from './types.js';
+
+export const DEFAULT_API_URL = 'https://api.github.com/graphql';
 
 export class GitHub {
   token: string;
-  apiUrl: string = 'https://api.github.com/graphql';
-  url: UrlWithStringQuery;
+  apiUrl: string = DEFAULT_API_URL;
+  url: URL;
 
   constructor(config: Options) {
     this.token = config.token;
     if (config.apiUrl) this.apiUrl = config.apiUrl;
-    this.url = parseUrl(this.apiUrl);
+    this.url = new URL(this.apiUrl);
   }
 
-  public async query(query: string, variables?: Dict<any>): Promise<any> {
-    const payload = {
-      query,
-      variables,
-    };
+  // biome-ignore lint/suspicious/noExplicitAny: GraphQL responses are caller-typed.
+  async query<T = any>(query: string, variables?: Dict<unknown>): Promise<T> {
+    const payload = JSON.stringify({ query, variables });
 
-    const payloadString = JSON.stringify(payload);
-
-    return new Promise((resolve, reject) => {
-      const req = request(
-        {
-          hostname: this.url.hostname,
-          path: this.url.pathname,
-          method: 'POST',
-          protocol: this.url.protocol,
-          headers: {
-            'Content-Type': 'application/json',
-            'Content-Length': payloadString.length,
-            Authorization: 'bearer ' + this.token,
-            'User-Agent': 'GitHub GraphQL Client',
-          },
-        },
-        (res) => {
-          const chunks: string[] = [];
-
-          res.on('data', (chunk) => {
-            chunks.push((<Buffer>chunk).toString('utf8'));
-          });
-
-          res.on('end', () => {
-            if (res.statusCode !== 200) {
-              return reject(res.statusMessage);
-            }
-
-            const response = chunks.join('');
-            let json: any;
-
-            try {
-              json = JSON.parse(response);
-            } catch (e) {
-              return reject('GitHub GraphQL API response is not able to be parsed as JSON');
-            }
-
-            if (!json.data) {
-              if (json.errors) {
-                return reject(json.errors);
-              }
-              return reject('Unknown GraphQL error');
-            }
-
-            return resolve(json.data);
-          });
-        },
-      );
-
-      req.on('error', (err) => { reject(err); });
-      req.write(payloadString);
-      req.end();
+    const response = await fetch(this.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `bearer ${this.token}`,
+        'User-Agent': 'GitHub GraphQL Client',
+      },
+      body: payload,
     });
+
+    if (response.status !== 200) {
+      throw new Error(response.statusText || `Request failed with status ${response.status}`);
+    }
+
+    const text = await response.text();
+
+    // biome-ignore lint/suspicious/noExplicitAny: parsed GraphQL envelope.
+    let json: any;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new Error('GitHub GraphQL API response is not able to be parsed as JSON');
+    }
+
+    if (!json.data) {
+      if (json.errors) throw json.errors;
+      throw new Error('Unknown GraphQL error');
+    }
+
+    return json.data as T;
   }
 }
 

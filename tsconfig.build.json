@@ -1,0 +1,16 @@
+{
+  // Declaration-only build. The runtime bundles are produced by bun (see
+  // scripts/build.mjs); tsc here only emits the `.d.ts` files. `types: []` plus
+  // the DOM lib means the public types resolve `fetch`/`URL` from the standard
+  // library, with no dependency on bun- or node-specific globals.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "emitDeclarationOnly": true,
+    "declaration": true,
+    "declarationMap": false,
+    "sourceMap": false,
+    "types": [],
+    "lib": ["ES2022", "DOM"]
+  },
+  "include": ["src/index.ts"]
+}
