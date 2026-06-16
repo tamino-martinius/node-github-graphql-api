@@ -50,7 +50,7 @@
     "format": "biome format --write .",
     "test": "bun test",
     "coverage": "bun test --coverage",
-    "test:scripts": "node --test .github/scripts/__tests__/*.mjs",
+    "test:scripts": "node --test .github/scripts/__tests__/release-helpers.test.mjs",
     "prepack": "bun run build"
   },
   "devDependencies": {
