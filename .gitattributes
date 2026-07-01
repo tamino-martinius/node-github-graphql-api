@@ -1,2 +1,4 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Auto-detect text files and force LF line endings in the repository AND on
+# checkout (including Windows). This keeps Biome's formatter — which expects LF —
+# consistent across Linux, macOS and Windows CI runners.
+* text=auto eol=lf

@@ -1,41 +1,22 @@
 {
   "compilerOptions": {
-    "target": "es2015",
-    "module": "CommonJS",
-    "moduleResolution": "node",
-    "sourceMap": true,
-    "declaration": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022"],
+    "types": ["bun"],
     "rootDir": "src",
-    "outDir": "dist",
-    "noLib": true,
+    "declaration": true,
+    "sourceMap": true,
+    "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
-    "removeComments": true,
-    "noImplicitAny": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true,
+    "strict": true,
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
-    "strictNullChecks": true,
     "noUnusedLocals": true,
-    "noUnusedParameters": true,
-    "experimentalDecorators": true
+    "noUnusedParameters": true
   },
-  "files": [
-    "node_modules/typescript/lib/lib.es2015.d.ts",
-    "src/index.ts"
-  ],
-  "include": [
-    "*.ts",
-    "**/*.ts"
-  ],
-  "exclude": [
-    "node_modules",
-    "*/__tests__",
-    "*/__mocks__"
-  ],
-  "jest": {
-    "globals": {
-      "ts-jest": {
-        "tsConfigFile": "tsconfig.jest.json"
-      }
-    }
-  }
+  "include": ["src"]
 }

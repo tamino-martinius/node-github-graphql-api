@@ -1,264 +1,149 @@
-import { context } from './types';
-import {
-  GitHub,
-  Dict,
-} from '../';
-import https from 'https';
-import { dedent } from 'ts-dedent';
-import {
-  parse as parseUrl,
-} from 'url';
+import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
+import { type Dict, GitHub } from '../index.js';
 
-jest.mock('https');
-let responseStatus: number = 902;
-let responseString: string | undefined = undefined;
-let responseJson: Dict<any> = {};
-let requestString: string = '';
-let requestError: any = undefined;
-let curlString: string = '';
+interface MockResponse {
+  status: number;
+  // Raw body string wins over `json`; used to simulate malformed payloads.
+  body?: string;
+  json?: Dict<unknown>;
+}
 
-const requestMock = function (options, cb) {
-  let url = `${options.protocol}//`;
-  if (options.auth) url += `${options.auth}@`;
-  url += options.hostname;
-  if (options.port) url += `:${options.port}`;
-  url += options.path;
-  curlString +=
-    `curl --request ${options.method} --url '${url}' --header 'Content-Type: application/json'` +
-    ` --header 'Accept: application/json'`
-  ;
-  requestString = `${options.method} ${url}`;
-  const callbacks: Dict<any> = {};
-  cb({
-    on(event, cb) {
-      callbacks[event] = cb;
-    },
-    statusCode: responseStatus,
-  });
-  return {
-    write(str) {
-      requestString += `\n${str}`;
-      curlString += ` --data '${str}'`;
-    },
-    on(event, cb) {
-      if (event === 'error' && requestError) {
-        cb(requestError);
-      }
-    },
-    end() {
-      // console.log(curlString);
+interface CapturedRequest {
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+}
 
-      if (callbacks.data) {
-        if (responseString) {
-          callbacks.data(responseString);
-        } else {
-          callbacks.data(JSON.stringify(responseJson));
-        }
-        callbacks.end();
-      }
-    },
-  };
-};
+let nextResponse: MockResponse;
+let lastRequest: CapturedRequest | undefined;
 
-/// @ts-ignore
-https.request.mockImplementation(requestMock);
+// A real local server beats mocking `fetch`: it exercises the actual request the
+// client builds (method, headers, serialized body) and the real response parsing.
+const server = Bun.serve({
+  port: 0,
+  async fetch(request) {
+    lastRequest = {
+      method: request.method,
+      headers: Object.fromEntries(request.headers),
+      body: await request.text(),
+    };
+    const body = nextResponse.body ?? JSON.stringify(nextResponse.json ?? {});
+    return new Response(body, { status: nextResponse.status });
+  },
+});
+
+const apiUrl = `http://localhost:${server.port}/graphql`;
+const token = 'token123';
+
+afterAll(() => {
+  server.stop(true);
+});
 
 beforeEach(() => {
-  responseStatus = 902;
-  responseString = undefined;
-  responseJson = {};
-  requestString = '';
-  requestError = undefined;
-  curlString = '';
+  nextResponse = { status: 200, json: {} };
+  lastRequest = undefined;
 });
 
 describe('GitHub', () => {
-  const token: string = 'token123';
-  let apiUrl: string | undefined = undefined;
-
-  beforeEach(() => {
-    apiUrl = undefined;
-  });
-
-  const gitHubFactory = () => new GitHub({ token, apiUrl });
-
   describe('.constructor', () => {
-    const subject = () => {
-      return gitHubFactory();
-    };
-
     it('uses default values', () => {
-      const github = subject();
+      const github = new GitHub({ token });
       expect(github.token).toEqual(token);
       expect(github.apiUrl).toEqual('https://api.github.com/graphql');
+      expect(github.url).toBeInstanceOf(URL);
     });
 
-    context('when apiUrl is set', {
-      definitions() {
-        apiUrl = 'https://example.com';
-      },
-      tests() {
-        it('returns passed value', () => {
-          const github = subject();
-          expect(github.apiUrl).toEqual(apiUrl);
-        });
-      },
+    it('uses the passed apiUrl', () => {
+      const github = new GitHub({ token, apiUrl: 'https://example.com/graphql' });
+      expect(github.apiUrl).toEqual('https://example.com/graphql');
+      expect(github.url.host).toEqual('example.com');
     });
 
-    context('when apiUrl is invalid', {
-      definitions() {
-        apiUrl = 'foo';
-      },
-      tests() {
-        it('tries to parse', () => {
-          const github = subject();
-          expect(github.apiUrl).toEqual(apiUrl);
-          expect(github.url).toEqual(parseUrl(apiUrl));
-        });
-      },
+    it('throws when apiUrl is not a valid URL', () => {
+      expect(() => new GitHub({ token, apiUrl: 'foo' })).toThrow();
     });
   });
 
   describe('#query', () => {
-    let query: string = '';
-    let variables: Dict<any> | undefined = undefined;
+    it('sends a POST with the query and auth headers', async () => {
+      const github = new GitHub({ token, apiUrl });
+      // The default mock response carries no `data`, so the call rejects; we only
+      // care about the request that was put on the wire here.
+      await github.query('').catch(() => {});
 
-    const subject = () => {
-      return gitHubFactory().query(query, variables);
-    };
+      expect(lastRequest?.method).toEqual('POST');
+      expect(lastRequest?.body).toEqual('{"query":""}');
+      expect(lastRequest?.headers['content-type']).toEqual('application/json');
+      expect(lastRequest?.headers.authorization).toEqual(`bearer ${token}`);
+      expect(lastRequest?.headers['user-agent']).toEqual('GitHub GraphQL Client');
+    });
 
-    it('makes call with query to GitHub API', async () => {
-      try {
-        await subject();
-      } catch (error) {
-        // Just check if the request was made
-      }
-      expect(requestString).toEqual(dedent`
-        POST https://api.github.com/graphql
-        {"query":""}
+    it('serializes variables when present', async () => {
+      const github = new GitHub({ token, apiUrl });
+      await github.query('', { foo: 'bar' }).catch(() => {});
+
+      expect(lastRequest?.body).toEqual('{"query":"","variables":{"foo":"bar"}}');
+    });
+
+    it('returns the data attribute on success', async () => {
+      nextResponse = {
+        status: 200,
+        json: { data: { user: { name: 'Tamino Martinius' } } },
+      };
+      const github = new GitHub({ token, apiUrl });
+      const data = await github.query<{ user: { name: string } }>(`
+        query {
+          user(login: "tamino-martinius") {
+            name
+          }
+        }
       `);
+
+      expect(data).toEqual({ user: { name: 'Tamino Martinius' } });
     });
 
-    context('when variables are present', {
-      definitions() {
-        variables = {
-          foo: 'bar',
-        };
-      },
-      tests() {
-        it('makes call with variables to GitHub API', async () => {
-          try {
-            await subject();
-          } catch (error) {
-            // Just check if the request was made
-          }
-          expect(requestString).toEqual(dedent`
-            POST https://api.github.com/graphql
-            {"query":"","variables":{"foo":"bar"}}
-          `);
-        });
-      },
+    it('throws the GraphQL errors when present', async () => {
+      const errors = [{ message: 'A query attribute must be specified and must be a string.' }];
+      nextResponse = { status: 200, json: { data: null, errors } };
+      const github = new GitHub({ token, apiUrl });
+
+      let error: unknown;
+      try {
+        await github.query('');
+      } catch (caught) {
+        error = caught;
+      }
+      expect(error).toEqual(errors);
     });
 
-    context('when query valid', {
-      definitions() {
-        query = `
-          query {
-            user(login: "tamino-martinius") {
-              name
-            }
-          }
-        `;
-        variables = undefined;
-        responseStatus = 200;
-        responseJson = {
-          data: {
-            user: {
-              name: 'Tamino Martinius',
-            },
-          },
-        };
-      },
-      tests() {
-        it('returns data', async () => {
-          const data = await subject();
-          expect(data).toEqual(responseJson.data);
-        });
-      },
+    it('throws when the response is not valid JSON', async () => {
+      nextResponse = { status: 200, body: 'foo' };
+      const github = new GitHub({ token, apiUrl });
+
+      await expect(github.query('')).rejects.toThrow(
+        'GitHub GraphQL API response is not able to be parsed as JSON',
+      );
     });
 
-    context('when query is empty', {
-      definitions() {
-        query = '';
-        variables = undefined;
-        responseStatus = 200;
-        responseJson = {
-          data: null,
-          errors: [{
-            message: 'A query attribute must be specified and must be a string.',
-          }],
-        };
-      },
-      tests() {
-        it('throws errors', async () => {
-          try {
-            subject();
-          } catch (error) {
-            expect(error).toEqual(responseJson.errors);
-          }
-        });
-      },
+    it('throws when the response has no data attribute', async () => {
+      nextResponse = { status: 200, json: {} };
+      const github = new GitHub({ token, apiUrl });
+
+      await expect(github.query('')).rejects.toThrow('Unknown GraphQL error');
     });
 
-    context('when response is malformed', {
-      definitions() {
-        query = '';
-        variables = undefined;
-        responseStatus = 200;
-        responseString = 'foo';
-      },
-      tests() {
-        it('throws errors', async () => {
-          try {
-            await subject();
-          } catch (error) {
-            expect(error).toEqual('GitHub GraphQL API response is not able to be parsed as JSON');
-          }
-        });
-      },
+    it('throws on a non-200 status', async () => {
+      nextResponse = { status: 404, json: {} };
+      const github = new GitHub({ token, apiUrl });
+
+      await expect(github.query('')).rejects.toThrow('Not Found');
     });
 
-    context('when response does not contain data attribute', {
-      definitions() {
-        query = '';
-        variables = undefined;
-        responseStatus = 200;
-        responseJson = {};
-      },
-      tests() {
-        it('throws errors', async () => {
-          try {
-            await subject();
-          } catch (error) {
-            expect(error).toEqual('Unknown GraphQL error');
-          }
-        });
-      },
-    });
+    it('throws when the request cannot reach the server', async () => {
+      // Port 1 is not listening, so fetch rejects with a connection error.
+      const github = new GitHub({ token, apiUrl: 'http://127.0.0.1:1/graphql' });
 
-    context('when request fails', {
-      definitions() {
-        requestError = 'foo';
-      },
-      tests() {
-        it('throws errors', async () => {
-          try {
-            await subject();
-          } catch (error) {
-            expect(error).toEqual(requestError);
-          }
-        });
-      },
+      await expect(github.query('')).rejects.toThrow();
     });
   });
 });

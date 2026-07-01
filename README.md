@@ -1,9 +1,12 @@
 # GitHub GraphQL API
 
-[![Build Status](https://travis-ci.org/tamino-martinius/node-github-graphql-api.svg?branch=master)](https://travis-ci.org/tamino-martinius/node-github-graphql-api)
+[![CI](https://github.com/tamino-martinius/node-github-graphql-api/actions/workflows/ci.yml/badge.svg)](https://github.com/tamino-martinius/node-github-graphql-api/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/github-graphql-api.svg)](https://www.npmjs.com/package/github-graphql-api)
 [![codecov](https://codecov.io/gh/tamino-martinius/node-github-graphql-api/branch/master/graph/badge.svg)](https://codecov.io/gh/tamino-martinius/node-github-graphql-api)
 
-A node client for the GitHub GraphQL API with minimal dependencies created with TypeScript.
+A client for the GitHub GraphQL API with **zero runtime dependencies**, written in TypeScript.
+
+Built on the standard `fetch` API, so it runs anywhere `fetch` is available — Node 18+, Bun, Deno, browsers and edge runtimes. Ships both CommonJS and ES module builds with type declarations.
 
 ## Table of contents
 
@@ -63,12 +66,13 @@ The Api URL can be changed for GitHub Enterprise Users which run them on their o
 ## Require / Import
 
 ```js
-// ES6
+// ES modules / TypeScript
 import { GitHub } from 'github-graphql-api';
-import GithubGraphQLApi from 'github-graphql-api';
-// CommonJs
-const { Github } = require('github-graphql-api');
-const GithubGraphQLApi = require('github-graphql-api').default;
+import GitHub from 'github-graphql-api'; // default export is the same class
+
+// CommonJS
+const { GitHub } = require('github-graphql-api');
+const GitHub = require('github-graphql-api').default;
 ```
 
 ## Changelog
